@@ -1,0 +1,887 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>BuddyBattle — PvP for Claude Code /buddy</title>
+<meta name="description" content="Pit two Claude Code /buddy pets against each other in deterministic stat-based combat. Enter two usernames, watch the ASCII battle unfold.">
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+:root{
+  --bg:#0a0a0a;--surface:#111;--border:#222;--dim:#444;--text:#ccc;--bright:#fff;
+  --green:#0f0;--red:#f44;--yellow:#ff0;--cyan:#0ff;--magenta:#f0f;--orange:#f90;
+  --blue:#48f;--purple:#a6f;
+}
+body{background:var(--bg);color:var(--text);font-family:'Courier New',monospace;min-height:100vh;overflow-x:hidden}
+a{color:var(--cyan)}
+
+/* Scanline overlay */
+body::after{content:'';position:fixed;top:0;left:0;width:100%;height:100%;pointer-events:none;
+  background:repeating-linear-gradient(0deg,transparent,transparent 2px,rgba(0,0,0,0.03) 2px,rgba(0,0,0,0.03) 4px);z-index:9999}
+
+.container{max-width:900px;margin:0 auto;padding:20px}
+
+/* Header */
+.header{text-align:center;padding:30px 0 20px;position:relative}
+.header h1{font-size:2.5em;color:var(--green);text-shadow:0 0 20px rgba(0,255,0,0.3);letter-spacing:4px}
+.header .subtitle{color:var(--dim);font-size:0.85em;margin-top:8px}
+.header .version{color:var(--dim);font-size:0.7em;margin-top:4px}
+
+/* Input area */
+.input-area{display:flex;gap:16px;align-items:flex-end;justify-content:center;padding:20px 0;flex-wrap:wrap}
+.player-input{flex:1;min-width:200px;max-width:300px}
+.player-input label{display:block;color:var(--dim);font-size:0.8em;margin-bottom:6px}
+.player-input input{width:100%;background:var(--surface);border:1px solid var(--border);color:var(--bright);
+  padding:12px 16px;font-family:inherit;font-size:1em;border-radius:4px;outline:none;transition:border-color 0.2s}
+.player-input input:focus{border-color:var(--green)}
+.player-input.p1 input:focus{border-color:var(--cyan)}
+.player-input.p2 input:focus{border-color:var(--red)}
+.vs{color:var(--dim);font-size:1.5em;padding:8px 0;align-self:flex-end}
+
+.fight-btn{background:transparent;border:2px solid var(--green);color:var(--green);padding:12px 40px;
+  font-family:inherit;font-size:1.1em;cursor:pointer;letter-spacing:3px;border-radius:4px;
+  transition:all 0.2s;text-transform:uppercase;margin-top:10px}
+.fight-btn:hover{background:var(--green);color:var(--bg);box-shadow:0 0 20px rgba(0,255,0,0.3)}
+.fight-btn:disabled{opacity:0.3;cursor:not-allowed}
+.fight-btn:disabled:hover{background:transparent;color:var(--green);box-shadow:none}
+.btn-row{text-align:center;padding:10px 0}
+
+/* Arena */
+.arena{display:none;margin:30px 0;border:1px solid var(--border);border-radius:8px;overflow:hidden;
+  background:var(--surface);position:relative}
+.arena.active{display:block}
+.arena-header{display:flex;justify-content:space-between;padding:16px 20px;border-bottom:1px solid var(--border)}
+.arena-player{flex:1}
+.arena-player.right{text-align:right}
+.arena-name{font-size:1em;font-weight:bold}
+.arena-name.p1{color:var(--cyan)}
+.arena-name.p2{color:var(--red)}
+.arena-species{color:var(--dim);font-size:0.8em}
+.arena-rarity{font-size:0.75em;margin-top:2px}
+
+/* HP bars */
+.hp-bar-wrap{margin-top:8px;display:flex;align-items:center;gap:8px}
+.hp-bar-wrap.right{flex-direction:row-reverse}
+.hp-label{font-size:0.7em;color:var(--dim);min-width:50px}
+.hp-bar-wrap.right .hp-label{text-align:left}
+.hp-bar{flex:1;height:14px;background:#1a1a1a;border-radius:2px;overflow:hidden;position:relative}
+.hp-fill{height:100%;transition:width 0.6s ease;border-radius:2px}
+.hp-fill.p1{background:linear-gradient(90deg,var(--cyan),#0aa)}
+.hp-fill.p2{background:linear-gradient(90deg,var(--red),#a00)}
+.hp-fill.low{background:linear-gradient(90deg,var(--yellow),#a80)!important}
+.hp-fill.critical{background:linear-gradient(90deg,var(--red),#800)!important;animation:pulse-hp 0.5s infinite}
+@keyframes pulse-hp{0%,100%{opacity:1}50%{opacity:0.5}}
+
+/* Sprite area */
+.arena-sprites{display:flex;justify-content:space-between;align-items:center;padding:30px 40px;min-height:180px;position:relative}
+.sprite-container{position:relative;text-align:center}
+.sprite{font-size:0.85em;line-height:1.3;white-space:pre;color:var(--bright);transition:transform 0.1s}
+.sprite.hit{animation:shake 0.3s ease}
+.sprite.critical{animation:flash-crit 0.4s ease}
+.sprite.p2-sprite{transform:scaleX(-1)}
+.sprite.p2-sprite.hit{animation:shake-r 0.3s ease}
+.sprite.p2-sprite.critical{animation:flash-crit-r 0.4s ease}
+.sprite.dead{opacity:0.3;filter:grayscale(1)}
+.shiny-badge{color:var(--yellow);font-size:0.7em;text-align:center;margin-top:4px}
+
+@keyframes shake{0%,100%{transform:translateX(0)}25%{transform:translateX(-8px)}50%{transform:translateX(8px)}75%{transform:translateX(-4px)}}
+@keyframes shake-r{0%,100%{transform:scaleX(-1) translateX(0)}25%{transform:scaleX(-1) translateX(-8px)}50%{transform:scaleX(-1) translateX(8px)}75%{transform:scaleX(-1) translateX(-4px)}}
+@keyframes flash-crit{0%{filter:brightness(1)}25%{filter:brightness(3) hue-rotate(30deg)}50%{filter:brightness(1)}75%{filter:brightness(2)}100%{filter:brightness(1)}}
+@keyframes flash-crit-r{0%{transform:scaleX(-1);filter:brightness(1)}25%{transform:scaleX(-1);filter:brightness(3) hue-rotate(30deg)}50%{transform:scaleX(-1);filter:brightness(1)}75%{transform:scaleX(-1);filter:brightness(2)}100%{transform:scaleX(-1);filter:brightness(1)}}
+
+/* Floating damage */
+.dmg-float{position:absolute;font-weight:bold;font-size:1.2em;pointer-events:none;animation:float-up 1s ease forwards;z-index:10}
+@keyframes float-up{0%{opacity:1;transform:translateY(0)}100%{opacity:0;transform:translateY(-60px)}}
+.dmg-float.crit{font-size:1.6em;color:var(--yellow);text-shadow:0 0 10px var(--yellow)}
+.dmg-float.miss{color:var(--dim);font-size:1em}
+.dmg-float.p1-dmg{color:var(--cyan)}
+.dmg-float.p2-dmg{color:var(--red)}
+
+/* Battle vs text */
+.arena-vs{font-size:2em;color:var(--dim);opacity:0.3}
+
+/* Combat log */
+.combat-log{border-top:1px solid var(--border);padding:16px 20px;max-height:300px;overflow-y:auto;font-size:0.8em;line-height:1.8}
+.log-entry{opacity:0;animation:fade-in 0.3s forwards}
+@keyframes fade-in{to{opacity:1}}
+.log-entry .turn-num{color:var(--dim)}
+.log-entry .atk-name{font-weight:bold}
+.log-entry .hit-text{color:var(--green)}
+.log-entry .miss-text{color:var(--dim)}
+.log-entry .crit-text{color:var(--yellow);font-weight:bold}
+.log-entry .dmg-text{color:var(--orange)}
+
+/* Winner announcement */
+.winner-announce{display:none;text-align:center;padding:30px;margin:20px 0;border:2px solid var(--green);
+  border-radius:8px;background:rgba(0,255,0,0.03);position:relative;overflow:hidden}
+.winner-announce.active{display:block;animation:winner-glow 2s ease}
+@keyframes winner-glow{0%{box-shadow:0 0 0 rgba(0,255,0,0)}50%{box-shadow:0 0 40px rgba(0,255,0,0.3)}100%{box-shadow:0 0 10px rgba(0,255,0,0.1)}}
+.winner-announce h2{font-size:2em;color:var(--green);margin-bottom:10px;text-shadow:0 0 20px rgba(0,255,0,0.4)}
+.winner-announce .winner-sprite{font-size:1em;margin:15px auto;display:inline-block}
+.winner-announce .final-stats{color:var(--dim);font-size:0.85em;margin-top:15px}
+
+/* Result card */
+.result-card{display:none;margin:20px 0;padding:20px;border:1px solid var(--border);border-radius:8px;background:var(--surface)}
+.result-card.active{display:block}
+.result-card .matchup{display:flex;justify-content:space-around;align-items:flex-start;flex-wrap:wrap;gap:20px}
+.result-card .buddy-card{text-align:center;flex:1;min-width:200px;padding:15px;border:1px solid var(--border);border-radius:6px;position:relative}
+.result-card .buddy-card.winner-card{border-color:var(--green);box-shadow:0 0 15px rgba(0,255,0,0.1)}
+.winner-badge{position:absolute;top:-10px;right:-10px;background:var(--green);color:var(--bg);
+  padding:2px 10px;font-size:0.7em;font-weight:bold;border-radius:3px;letter-spacing:1px}
+.buddy-card .sprite-small{font-size:0.7em;line-height:1.3;white-space:pre;margin:10px 0}
+.buddy-card .stat-line{font-size:0.75em;color:var(--dim);text-align:left;padding:2px 10px}
+.buddy-card .stat-val{color:var(--bright);float:right}
+
+/* Action buttons */
+.action-btns{display:flex;gap:12px;justify-content:center;margin:20px 0;flex-wrap:wrap}
+.action-btn{background:transparent;border:1px solid var(--border);color:var(--text);padding:10px 24px;
+  font-family:inherit;font-size:0.85em;cursor:pointer;border-radius:4px;transition:all 0.2s}
+.action-btn:hover{border-color:var(--text);color:var(--bright)}
+.action-btn.share{border-color:var(--cyan);color:var(--cyan)}
+.action-btn.share:hover{background:var(--cyan);color:var(--bg)}
+.action-btn.rematch{border-color:var(--orange);color:var(--orange)}
+.action-btn.rematch:hover{background:var(--orange);color:var(--bg)}
+.copied-toast{position:fixed;top:20px;left:50%;transform:translateX(-50%);background:var(--green);color:var(--bg);
+  padding:10px 24px;border-radius:4px;font-family:inherit;font-size:0.85em;z-index:100;display:none;
+  animation:toast-in 0.3s ease}
+@keyframes toast-in{from{opacity:0;transform:translateX(-50%) translateY(-10px)}to{opacity:1;transform:translateX(-50%) translateY(0)}}
+
+/* Example battle */
+.example-section{margin:40px 0;padding-top:30px;border-top:1px solid var(--border)}
+.example-section h3{color:var(--dim);font-size:0.9em;margin-bottom:15px;text-align:center;letter-spacing:2px}
+.example-btn{display:block;margin:0 auto}
+
+/* Sound toggle */
+.sound-toggle{position:fixed;top:15px;right:15px;background:var(--surface);border:1px solid var(--border);
+  color:var(--dim);padding:6px 10px;font-family:inherit;font-size:0.8em;cursor:pointer;border-radius:4px;z-index:50}
+.sound-toggle:hover{color:var(--text)}
+
+/* Footer */
+.footer{text-align:center;padding:30px 0;color:var(--dim);font-size:0.75em}
+.footer a{color:var(--green)}
+
+/* Mobile */
+@media(max-width:600px){
+  .header h1{font-size:1.6em;letter-spacing:2px}
+  .input-area{flex-direction:column;align-items:center}
+  .player-input{max-width:100%;min-width:0;width:100%}
+  .arena-sprites{padding:20px 15px;flex-direction:row}
+  .sprite{font-size:0.65em}
+  .arena-header{flex-direction:column;gap:12px}
+  .arena-player.right{text-align:left}
+  .hp-bar-wrap.right{flex-direction:row}
+  .result-card .matchup{flex-direction:column}
+}
+
+/* Rarity colors */
+.rarity-common{color:#888}
+.rarity-uncommon{color:#0f0}
+.rarity-rare{color:#48f}
+.rarity-epic{color:#a6f}
+.rarity-legendary{color:#f90}
+</style>
+</head>
+<body>
+
+<button class="sound-toggle" id="soundToggle" onclick="toggleSound()">SOUND: ON</button>
+
+<div class="container">
+  <div class="header">
+    <h1>BUDDY BATTLE</h1>
+    <div class="subtitle">PvP Combat for Claude Code /buddy Pets</div>
+    <div class="version">v1.0 &mdash; Deterministic. Shareable. Brutal.</div>
+  </div>
+
+  <div class="input-area">
+    <div class="player-input p1">
+      <label>PLAYER 1 ID</label>
+      <input type="text" id="p1Input" placeholder="username" autocomplete="off" spellcheck="false">
+    </div>
+    <div class="vs">VS</div>
+    <div class="player-input p2">
+      <label>PLAYER 2 ID</label>
+      <input type="text" id="p2Input" placeholder="username" autocomplete="off" spellcheck="false">
+    </div>
+  </div>
+
+  <div class="btn-row">
+    <button class="fight-btn" id="fightBtn" onclick="startBattle()">FIGHT!</button>
+  </div>
+
+  <div class="arena" id="arena">
+    <div class="arena-header">
+      <div class="arena-player">
+        <div class="arena-name p1" id="arenaP1Name"></div>
+        <div class="arena-species" id="arenaP1Species"></div>
+        <div class="arena-rarity" id="arenaP1Rarity"></div>
+        <div class="hp-bar-wrap">
+          <div class="hp-bar"><div class="hp-fill p1" id="hpBar1" style="width:100%"></div></div>
+          <div class="hp-label" id="hpLabel1"></div>
+        </div>
+      </div>
+      <div class="arena-player right">
+        <div class="arena-name p2" id="arenaP2Name"></div>
+        <div class="arena-species" id="arenaP2Species"></div>
+        <div class="arena-rarity" id="arenaP2Rarity"></div>
+        <div class="hp-bar-wrap right">
+          <div class="hp-bar"><div class="hp-fill p2" id="hpBar2" style="width:100%"></div></div>
+          <div class="hp-label" id="hpLabel2"></div>
+        </div>
+      </div>
+    </div>
+    <div class="arena-sprites">
+      <div class="sprite-container" id="spriteContainer1">
+        <div class="sprite" id="sprite1"></div>
+        <div class="shiny-badge" id="shiny1"></div>
+      </div>
+      <div class="arena-vs">VS</div>
+      <div class="sprite-container" id="spriteContainer2">
+        <div class="sprite p2-sprite" id="sprite2"></div>
+        <div class="shiny-badge" id="shiny2"></div>
+      </div>
+    </div>
+    <div class="combat-log" id="combatLog"></div>
+  </div>
+
+  <div class="winner-announce" id="winnerAnnounce">
+    <h2 id="winnerText"></h2>
+    <div class="winner-sprite" id="winnerSprite"></div>
+    <div class="final-stats" id="finalStats"></div>
+  </div>
+
+  <div class="result-card" id="resultCard">
+    <div class="matchup">
+      <div class="buddy-card" id="card1"></div>
+      <div class="buddy-card" id="card2"></div>
+    </div>
+  </div>
+
+  <div class="action-btns" id="actionBtns" style="display:none">
+    <button class="action-btn share" onclick="shareResult()">SHARE RESULT</button>
+    <button class="action-btn rematch" onclick="rematch()">REMATCH</button>
+    <button class="action-btn" onclick="newBattle()">NEW BATTLE</button>
+  </div>
+
+  <div class="example-section">
+    <h3>TRY AN EXAMPLE BATTLE</h3>
+    <button class="action-btn example-btn" onclick="loadExample()">claude vs karpathy</button>
+  </div>
+
+  <div class="footer">
+    <a href="https://github.com/ShipItAndPray/buddy-battle">GitHub</a> &middot;
+    Built for <a href="https://claude.ai">Claude Code</a> /buddy &middot;
+    Same matchup = same result, always.
+  </div>
+</div>
+
+<div class="copied-toast" id="toast">Link copied to clipboard!</div>
+
+<script>
+// ============================================================
+// PRNG & Hashing (Mulberry32 — matches Claude Code /buddy)
+// ============================================================
+function hashString(str) {
+  let hash = 0;
+  for (let i = 0; i < str.length; i++) {
+    const c = str.charCodeAt(i);
+    hash = ((hash << 5) - hash) + c;
+    hash |= 0;
+  }
+  return Math.abs(hash);
+}
+
+function mulberry32(seed) {
+  let s = seed | 0;
+  return function() {
+    s = (s + 0x6D2B79F5) | 0;
+    let t = Math.imul(s ^ (s >>> 15), 1 | s);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+// ============================================================
+// Species & Sprites (all 18)
+// ============================================================
+const SPECIES = [
+  'duck','goose','blob','cat','dragon','octopus','owl','penguin','turtle',
+  'snail','ghost','axolotl','capybara','cactus','robot','rabbit','mushroom','chonk'
+];
+
+const SPRITES = {
+  duck:
+    "    __    \n" +
+    " __(  )__ \n" +
+    "(  o  o  )\n" +
+    "  \\ == /  \n" +
+    "   ~~~~   ",
+  goose:
+    "   ___    \n" +
+    "  / o \\   \n" +
+    " |  >  |  \n" +
+    "  \\___/   \n" +
+    " /|  |\\   ",
+  blob:
+    "  .---.   \n" +
+    " / o o \\  \n" +
+    "|   ~   | \n" +
+    " \\ ___ /  \n" +
+    "  '---'   ",
+  cat:
+    "  /\\_/\\   \n" +
+    " ( o.o )  \n" +
+    "  > ^ <   \n" +
+    " /|   |\\  \n" +
+    "(_|   |_) ",
+  dragon:
+    "  /\\_/\\~  \n" +
+    " ( @ @ )  \n" +
+    " /| V |\\  \n" +
+    "/ |   | \\ \n" +
+    "  ~~~~~   ",
+  octopus:
+    "  .---.   \n" +
+    " / O O \\  \n" +
+    "|  \\_/  | \n" +
+    " \\/|/|\\/ \n" +
+    " /|/|/|\\  ",
+  owl:
+    "  {o,o}   \n" +
+    "  |)__)   \n" +
+    "  -\"-\"-   \n" +
+    "  /| |\\   \n" +
+    " (_| |_)  ",
+  penguin:
+    "   (^)    \n" +
+    "  (o o)   \n" +
+    " /( _ )\\  \n" +
+    " |/   \\|  \n" +
+    "  d   b   ",
+  turtle:
+    "    __     \n" +
+    " .-'  '-.  \n" +
+    "/  o  o  \\ \n" +
+    "|___==___| \n" +
+    "  d    b   ",
+  snail:
+    "    @_@   \n" +
+    "   /   \\  \n" +
+    "  | @@@ | \n" +
+    "   \\___/  \n" +
+    "  ~~~~~~~~",
+  ghost:
+    "  .---.   \n" +
+    " / O O \\  \n" +
+    "|   o   | \n" +
+    " \\     /  \n" +
+    "  ~^~^~   ",
+  axolotl:
+    " \\(o o)/  \n" +
+    "  ( _ )   \n" +
+    " /     \\  \n" +
+    "|  ~~~  | \n" +
+    " \\_____/  ",
+  capybara:
+    "  .---.   \n" +
+    " / - - \\  \n" +
+    "|  ___  | \n" +
+    " \\_____/  \n" +
+    " /|   |\\  ",
+  cactus:
+    "   |\\     \n" +
+    "   | |    \n" +
+    " .-| |-.  \n" +
+    "| o   o | \n" +
+    " \\_____/  ",
+  robot:
+    " [=====]  \n" +
+    " |o   o|  \n" +
+    " | ___ |  \n" +
+    " |[   ]|  \n" +
+    " d-( )-b  ",
+  rabbit:
+    " (\\  /)   \n" +
+    " ( o.o)   \n" +
+    "  (> <)   \n" +
+    " /|   |\\  \n" +
+    "(_|   |_) ",
+  mushroom:
+    "  .-\"\"-.  \n" +
+    " / o  o \\ \n" +
+    " \\______/ \n" +
+    "   |  |   \n" +
+    "   |__|   ",
+  chonk:
+    "  .===.   \n" +
+    " / o o \\  \n" +
+    "( =___= ) \n" +
+    " \\_____/  \n" +
+    "  (   )   "
+};
+
+const RARITIES = ['Common','Uncommon','Rare','Epic','Legendary'];
+const RARITY_WEIGHTS = [0.60, 0.85, 0.95, 0.99, 1.0];
+const RARITY_MULT = { Common:1.0, Uncommon:1.1, Rare:1.2, Epic:1.3, Legendary:1.5 };
+
+// ============================================================
+// Buddy Generation (deterministic from userId)
+// ============================================================
+function generateBuddy(userId) {
+  const seed = hashString(userId);
+  const rng = mulberry32(seed);
+
+  const species = SPECIES[Math.floor(rng() * SPECIES.length)];
+
+  const rarityRoll = rng();
+  let rarity = 'Common';
+  for (let i = 0; i < RARITY_WEIGHTS.length; i++) {
+    if (rarityRoll < RARITY_WEIGHTS[i]) { rarity = RARITIES[i]; break; }
+  }
+
+  const shiny = rng() < 0.01;
+
+  const stats = {
+    debugging: Math.floor(rng() * 80 + 20),
+    patience:  Math.floor(rng() * 80 + 20),
+    chaos:     Math.floor(rng() * 80 + 20),
+    wisdom:    Math.floor(rng() * 80 + 20),
+    snark:     Math.floor(rng() * 80 + 20),
+  };
+
+  return { userId, species, rarity, shiny, stats };
+}
+
+// ============================================================
+// Battle System
+// ============================================================
+function battle(buddy1, buddy2) {
+  const battleSeed = hashString(buddy1.userId + ':' + buddy2.userId);
+  const rng = mulberry32(battleSeed);
+
+  const mult1 = RARITY_MULT[buddy1.rarity] * (buddy1.shiny ? 1.1 : 1.0);
+  const mult2 = RARITY_MULT[buddy2.rarity] * (buddy2.shiny ? 1.1 : 1.0);
+
+  let hp1 = Math.floor(buddy1.stats.patience * mult1 * 3);
+  let hp2 = Math.floor(buddy2.stats.patience * mult2 * 3);
+  const maxHp1 = hp1, maxHp2 = hp2;
+
+  const rounds = [];
+  let turn = 0;
+
+  while (hp1 > 0 && hp2 > 0 && turn < 20) {
+    const isP1 = turn % 2 === 0;
+    const attacker = isP1 ? buddy1 : buddy2;
+    const defender = isP1 ? buddy2 : buddy1;
+    const atkMult = isP1 ? mult1 : mult2;
+
+    const hitChance = 0.5 + (attacker.stats.debugging / 200);
+    const hits = rng() < hitChance;
+
+    if (hits) {
+      let damage = attacker.stats.snark * 0.3 * atkMult;
+      const critRoll = rng();
+      const isCrit = critRoll < (attacker.stats.chaos / 200);
+      if (isCrit) damage *= 2;
+      damage *= (1 - defender.stats.wisdom / 300);
+      damage = Math.max(1, Math.floor(damage));
+
+      if (isP1) hp2 -= damage; else hp1 -= damage;
+
+      rounds.push({
+        turn, attackerIdx: isP1 ? 0 : 1, hits: true, damage, critical: isCrit,
+        hp1: Math.max(0, hp1), hp2: Math.max(0, hp2),
+        attackerName: attacker.userId, defenderName: defender.userId,
+        attackerSpecies: attacker.species, defenderSpecies: defender.species,
+      });
+    } else {
+      rounds.push({
+        turn, attackerIdx: isP1 ? 0 : 1, hits: false, damage: 0, critical: false,
+        hp1: Math.max(0, hp1), hp2: Math.max(0, hp2),
+        attackerName: attacker.userId, defenderName: defender.userId,
+        attackerSpecies: attacker.species, defenderSpecies: defender.species,
+      });
+    }
+    turn++;
+  }
+
+  const winnerIdx = hp1 >= hp2 ? 0 : 1;
+  return { rounds, winnerIdx, hp1: Math.max(0, hp1), hp2: Math.max(0, hp2), maxHp1, maxHp2 };
+}
+
+// ============================================================
+// Sound Effects (Web Audio API)
+// ============================================================
+let soundEnabled = true;
+let audioCtx = null;
+
+function getAudioCtx() {
+  if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  return audioCtx;
+}
+
+function playHit() {
+  if (!soundEnabled) return;
+  try {
+    const ctx = getAudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.connect(gain); gain.connect(ctx.destination);
+    osc.frequency.setValueAtTime(200, ctx.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(80, ctx.currentTime + 0.1);
+    gain.gain.setValueAtTime(0.3, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + 0.15);
+    osc.start(ctx.currentTime);
+    osc.stop(ctx.currentTime + 0.15);
+  } catch(e) {}
+}
+
+function playCrit() {
+  if (!soundEnabled) return;
+  try {
+    const ctx = getAudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.connect(gain); gain.connect(ctx.destination);
+    osc.frequency.setValueAtTime(400, ctx.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(100, ctx.currentTime + 0.2);
+    gain.gain.setValueAtTime(0.3, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + 0.25);
+    osc.start(ctx.currentTime);
+    osc.stop(ctx.currentTime + 0.25);
+  } catch(e) {}
+}
+
+function playMiss() {
+  if (!soundEnabled) return;
+  try {
+    const ctx = getAudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.connect(gain); gain.connect(ctx.destination);
+    osc.frequency.setValueAtTime(300, ctx.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(200, ctx.currentTime + 0.08);
+    gain.gain.setValueAtTime(0.1, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + 0.1);
+    osc.start(ctx.currentTime);
+    osc.stop(ctx.currentTime + 0.1);
+  } catch(e) {}
+}
+
+function playVictory() {
+  if (!soundEnabled) return;
+  try {
+    const ctx = getAudioCtx();
+    const notes = [523, 659, 784, 1047];
+    notes.forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'square';
+      osc.connect(gain); gain.connect(ctx.destination);
+      osc.frequency.setValueAtTime(freq, ctx.currentTime + i * 0.15);
+      gain.gain.setValueAtTime(0.15, ctx.currentTime + i * 0.15);
+      gain.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + i * 0.15 + 0.3);
+      osc.start(ctx.currentTime + i * 0.15);
+      osc.stop(ctx.currentTime + i * 0.15 + 0.3);
+    });
+  } catch(e) {}
+}
+
+function toggleSound() {
+  soundEnabled = !soundEnabled;
+  document.getElementById('soundToggle').textContent = 'SOUND: ' + (soundEnabled ? 'ON' : 'OFF');
+}
+
+// ============================================================
+// Attack verbs per species
+// ============================================================
+const ATTACK_VERBS = {
+  duck: ['quacks furiously at','splashes','waddles into'],
+  goose: ['honks menacingly at','charges','pecks'],
+  blob: ['oozes onto','absorbs','engulfs'],
+  cat: ['swipes at','hisses at','pounces on'],
+  dragon: ['breathes fire at','tail-whips','claws'],
+  octopus: ['ink-blasts','tentacle-slaps','constricts'],
+  owl: ['dive-bombs','hoots ominously at','talons'],
+  penguin: ['belly-slides into','flippers','ice-beams'],
+  turtle: ['shell-bashes','bites','headbutts'],
+  snail: ['slime-trails onto','shell-rams','acid-spits at'],
+  ghost: ['phases through','haunts','soul-drains'],
+  axolotl: ['regenerates and attacks','water-blasts','gill-slaps'],
+  capybara: ['sits on','zen-headbutts','vibes aggressively at'],
+  cactus: ['needle-launches at','spine-hugs','desert-storms'],
+  robot: ['laser-beams','electro-shocks','computes damage to'],
+  rabbit: ['hop-kicks','ear-slaps','burrow-attacks'],
+  mushroom: ['spore-clouds','toxic-caps','mycelium-entangles'],
+  chonk: ['body-slams','rolls onto','squishes'],
+};
+
+function getAttackVerb(species, rng) {
+  const verbs = ATTACK_VERBS[species] || ['attacks'];
+  return verbs[Math.floor(rng() * verbs.length)];
+}
+
+// ============================================================
+// UI State
+// ============================================================
+let currentBuddy1 = null;
+let currentBuddy2 = null;
+let battleRunning = false;
+
+function rarityClass(r) { return 'rarity-' + r.toLowerCase(); }
+
+function updateHpBar(barEl, labelEl, current, max) {
+  const pct = Math.max(0, (current / max) * 100);
+  barEl.style.width = pct + '%';
+  labelEl.textContent = Math.max(0, current) + '/' + max;
+  barEl.classList.remove('low','critical');
+  if (pct < 25) barEl.classList.add('critical');
+  else if (pct < 50) barEl.classList.add('low');
+}
+
+function floatDamage(containerEl, text, cssClass) {
+  const el = document.createElement('div');
+  el.className = 'dmg-float ' + cssClass;
+  el.textContent = text;
+  el.style.left = (Math.random() * 40 + 20) + '%';
+  el.style.top = '30%';
+  containerEl.appendChild(el);
+  setTimeout(() => el.remove(), 1000);
+}
+
+// ============================================================
+// Main Battle Flow
+// ============================================================
+async function startBattle() {
+  const p1 = document.getElementById('p1Input').value.trim();
+  const p2 = document.getElementById('p2Input').value.trim();
+  if (!p1 || !p2) return;
+  if (battleRunning) return;
+  battleRunning = true;
+
+  // Update URL
+  const url = new URL(window.location);
+  url.searchParams.set('p1', p1);
+  url.searchParams.set('p2', p2);
+  history.replaceState(null, '', url);
+
+  document.getElementById('fightBtn').disabled = true;
+
+  currentBuddy1 = generateBuddy(p1);
+  currentBuddy2 = generateBuddy(p2);
+  const b1 = currentBuddy1, b2 = currentBuddy2;
+
+  // Setup arena
+  const arena = document.getElementById('arena');
+  arena.classList.add('active');
+  document.getElementById('winnerAnnounce').classList.remove('active');
+  document.getElementById('resultCard').classList.remove('active');
+  document.getElementById('actionBtns').style.display = 'none';
+
+  document.getElementById('arenaP1Name').textContent = b1.userId;
+  document.getElementById('arenaP1Species').textContent = b1.species.toUpperCase() + (b1.shiny ? ' *' : '');
+  document.getElementById('arenaP1Rarity').innerHTML = '<span class="' + rarityClass(b1.rarity) + '">' + b1.rarity + '</span>';
+  document.getElementById('arenaP2Name').textContent = b2.userId;
+  document.getElementById('arenaP2Species').textContent = b2.species.toUpperCase() + (b2.shiny ? ' *' : '');
+  document.getElementById('arenaP2Rarity').innerHTML = '<span class="' + rarityClass(b2.rarity) + '">' + b2.rarity + '</span>';
+
+  document.getElementById('sprite1').textContent = SPRITES[b1.species];
+  document.getElementById('sprite2').textContent = SPRITES[b2.species];
+  document.getElementById('sprite1').classList.remove('dead');
+  document.getElementById('sprite2').classList.remove('dead');
+  document.getElementById('shiny1').textContent = b1.shiny ? '* SHINY *' : '';
+  document.getElementById('shiny2').textContent = b2.shiny ? '* SHINY *' : '';
+
+  const result = battle(b1, b2);
+
+  updateHpBar(document.getElementById('hpBar1'), document.getElementById('hpLabel1'), result.maxHp1, result.maxHp1);
+  updateHpBar(document.getElementById('hpBar2'), document.getElementById('hpLabel2'), result.maxHp2, result.maxHp2);
+
+  const combatLog = document.getElementById('combatLog');
+  combatLog.innerHTML = '';
+
+  // Battle RNG for attack verbs (separate from battle RNG to not affect determinism)
+  const verbRng = mulberry32(hashString(p1 + p2 + 'verbs'));
+
+  // Animate rounds
+  arena.scrollIntoView({ behavior: 'smooth', block: 'start' });
+
+  for (let i = 0; i < result.rounds.length; i++) {
+    const r = result.rounds[i];
+    await delay(600);
+
+    const spriteEl = r.attackerIdx === 1 ? document.getElementById('sprite2') : document.getElementById('sprite1');
+    const targetEl = r.attackerIdx === 0 ? document.getElementById('sprite2') : document.getElementById('sprite1');
+    const targetContainer = r.attackerIdx === 0 ? document.getElementById('spriteContainer2') : document.getElementById('spriteContainer1');
+
+    if (r.hits) {
+      const verb = getAttackVerb(r.attackerSpecies, verbRng);
+      let logHtml = '<span class="turn-num">T' + (r.turn + 1) + '</span> ';
+      logHtml += '<span class="atk-name">' + esc(r.attackerName) + '</span>\'s ' + r.attackerSpecies + ' ' + verb + ' ' + esc(r.defenderName) + '\'s ' + r.defenderSpecies;
+
+      if (r.critical) {
+        logHtml += ' &mdash; <span class="crit-text">CRITICAL HIT!</span> <span class="dmg-text">-' + r.damage + ' HP</span>';
+        targetEl.classList.add('critical');
+        floatDamage(targetContainer, '-' + r.damage + ' CRIT!', 'crit');
+        playCrit();
+      } else {
+        logHtml += ' &mdash; <span class="hit-text">HIT</span> <span class="dmg-text">-' + r.damage + ' HP</span>';
+        targetEl.classList.add('hit');
+        floatDamage(targetContainer, '-' + r.damage, r.attackerIdx === 0 ? 'p1-dmg' : 'p2-dmg');
+        playHit();
+      }
+
+      addLogEntry(combatLog, logHtml);
+      await delay(300);
+      targetEl.classList.remove('hit', 'critical');
+    } else {
+      let logHtml = '<span class="turn-num">T' + (r.turn + 1) + '</span> ';
+      logHtml += '<span class="atk-name">' + esc(r.attackerName) + '</span>\'s ' + r.attackerSpecies + ' attacks... <span class="miss-text">MISS!</span>';
+      addLogEntry(combatLog, logHtml);
+      floatDamage(targetContainer, 'MISS', 'miss');
+      playMiss();
+    }
+
+    updateHpBar(document.getElementById('hpBar1'), document.getElementById('hpLabel1'), r.hp1, result.maxHp1);
+    updateHpBar(document.getElementById('hpBar2'), document.getElementById('hpLabel2'), r.hp2, result.maxHp2);
+  }
+
+  // Mark dead sprite
+  await delay(400);
+  if (result.winnerIdx === 0) {
+    document.getElementById('sprite2').classList.add('dead');
+  } else {
+    document.getElementById('sprite1').classList.add('dead');
+  }
+
+  // Winner announcement
+  await delay(600);
+  const winner = result.winnerIdx === 0 ? b1 : b2;
+  const loser = result.winnerIdx === 0 ? b2 : b1;
+  const winnerEl = document.getElementById('winnerAnnounce');
+  document.getElementById('winnerText').textContent = winner.userId.toUpperCase() + ' WINS!';
+  document.getElementById('winnerSprite').innerHTML = '<pre style="display:inline-block;text-align:left;color:var(--green)">' + esc(SPRITES[winner.species]) + '</pre>';
+  document.getElementById('finalStats').innerHTML =
+    winner.species.toUpperCase() + ' (<span class="' + rarityClass(winner.rarity) + '">' + winner.rarity + '</span>)' +
+    (winner.shiny ? ' <span style="color:var(--yellow)">* SHINY *</span>' : '') +
+    '<br>HP remaining: ' + (result.winnerIdx === 0 ? result.hp1 : result.hp2) +
+    ' / ' + (result.winnerIdx === 0 ? result.maxHp1 : result.maxHp2);
+  winnerEl.classList.add('active');
+  playVictory();
+
+  // Result card
+  buildResultCard(b1, b2, result);
+
+  document.getElementById('actionBtns').style.display = 'flex';
+  winnerEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+
+  document.getElementById('fightBtn').disabled = false;
+  battleRunning = false;
+}
+
+function buildResultCard(b1, b2, result) {
+  const card = document.getElementById('resultCard');
+  card.classList.add('active');
+
+  const buildCard = (buddy, hp, maxHp, isWinner) => {
+    let html = '';
+    if (isWinner) html += '<div class="winner-badge">WINNER</div>';
+    html += '<div class="arena-name ' + (buddy === b1 ? 'p1' : 'p2') + '">' + esc(buddy.userId) + '</div>';
+    html += '<div class="sprite-small">' + esc(SPRITES[buddy.species]) + '</div>';
+    html += '<div class="arena-rarity"><span class="' + rarityClass(buddy.rarity) + '">' + buddy.rarity + ' ' + buddy.species.toUpperCase() + '</span>';
+    if (buddy.shiny) html += ' <span style="color:var(--yellow)">*</span>';
+    html += '</div>';
+    html += '<div style="margin-top:10px">';
+    html += '<div class="stat-line">DEBUGGING <span class="stat-val">' + buddy.stats.debugging + '</span></div>';
+    html += '<div class="stat-line">PATIENCE  <span class="stat-val">' + buddy.stats.patience + '</span></div>';
+    html += '<div class="stat-line">CHAOS     <span class="stat-val">' + buddy.stats.chaos + '</span></div>';
+    html += '<div class="stat-line">WISDOM    <span class="stat-val">' + buddy.stats.wisdom + '</span></div>';
+    html += '<div class="stat-line">SNARK     <span class="stat-val">' + buddy.stats.snark + '</span></div>';
+    html += '<div class="stat-line" style="margin-top:6px;border-top:1px solid var(--border);padding-top:4px">HP <span class="stat-val">' + hp + '/' + maxHp + '</span></div>';
+    html += '</div>';
+    return html;
+  };
+
+  document.getElementById('card1').className = 'buddy-card' + (result.winnerIdx === 0 ? ' winner-card' : '');
+  document.getElementById('card1').innerHTML = buildCard(b1, result.hp1, result.maxHp1, result.winnerIdx === 0);
+  document.getElementById('card2').className = 'buddy-card' + (result.winnerIdx === 1 ? ' winner-card' : '');
+  document.getElementById('card2').innerHTML = buildCard(b2, result.hp2, result.maxHp2, result.winnerIdx === 1);
+}
+
+function addLogEntry(container, html) {
+  const div = document.createElement('div');
+  div.className = 'log-entry';
+  div.innerHTML = html;
+  container.appendChild(div);
+  container.scrollTop = container.scrollHeight;
+}
+
+function esc(s) {
+  const d = document.createElement('div');
+  d.textContent = s;
+  return d.innerHTML;
+}
+
+function delay(ms) { return new Promise(r => setTimeout(r, ms)); }
+
+// ============================================================
+// Actions
+// ============================================================
+function shareResult() {
+  const url = window.location.href;
+  navigator.clipboard.writeText(url).then(() => {
+    const toast = document.getElementById('toast');
+    toast.style.display = 'block';
+    setTimeout(() => toast.style.display = 'none', 2000);
+  }).catch(() => {
+    prompt('Copy this link:', url);
+  });
+}
+
+function rematch() {
+  // Swap players
+  const p1 = document.getElementById('p1Input').value;
+  const p2 = document.getElementById('p2Input').value;
+  document.getElementById('p1Input').value = p2;
+  document.getElementById('p2Input').value = p1;
+  startBattle();
+}
+
+function newBattle() {
+  document.getElementById('p1Input').value = '';
+  document.getElementById('p2Input').value = '';
+  document.getElementById('arena').classList.remove('active');
+  document.getElementById('winnerAnnounce').classList.remove('active');
+  document.getElementById('resultCard').classList.remove('active');
+  document.getElementById('actionBtns').style.display = 'none';
+  document.getElementById('p1Input').focus();
+}
+
+function loadExample() {
+  document.getElementById('p1Input').value = 'claude';
+  document.getElementById('p2Input').value = 'karpathy';
+  startBattle();
+}
+
+// ============================================================
+// URL state on load
+// ============================================================
+window.addEventListener('DOMContentLoaded', () => {
+  const params = new URLSearchParams(window.location.search);
+  const p1 = params.get('p1');
+  const p2 = params.get('p2');
+  if (p1 && p2) {
+    document.getElementById('p1Input').value = p1;
+    document.getElementById('p2Input').value = p2;
+    setTimeout(() => startBattle(), 300);
+  }
+});
+
+// Enter key triggers fight
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !battleRunning) startBattle();
+});
+</script>
+</body>
+</html>
